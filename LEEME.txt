@@ -1,0 +1,9 @@
+REAL BARBER SHOP
+
+Extrae el ZIP completo antes de abrir index.html con doble clic. También puedes subir el contenido de esta carpeta a GitHub Pages. Deja los archivos juntos y respeta las mayúsculas y minúsculas de cada nombre.
+
+La escena usa WebGL 2. El motor, el modelo, el entorno y las tipografías están incluidos. El mapa, los enlaces externos y WhatsApp necesitan conexión.
+
+Para editar el recorrido y los neones usa escena.js. Los estilos y las tipografías están en estilo.css. La interfaz y las reservas se mantienen en app.js y reservas.js. motor.js agrupa Three.js 0.170.0 y los complementos de la escena. modelo.js contiene barberia.glb, entorno.hdr y el decodificador Draco en base64.
+
+Los datos de la agenda siguen siendo de ejemplo. Las fuentes de Blender se conservan en el proyecto original.

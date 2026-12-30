@@ -9,13 +9,7 @@
 <!-- Maqueta con datos de ejemplo: quitar al publicar la versión oficial -->
 <meta name="robots" content="noindex">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='5' width='12' height='22' fill='%23f6f2e8'/%3E%3Cpath d='M10 13l12-8v5l-12 8z' fill='%23c9302c'/%3E%3Cpath d='M10 23l12-8v5l-12 8z' fill='%232a57a5'/%3E%3Cpath d='M8 2h16v4H8zM8 26h16v4H8z' fill='%23d3a955'/%3E%3C/svg%3E">
-<link rel="preload" href="assets/fuentes/grenze-gotisch.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="assets/fuentes/archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="estilo.css?v=9">
-<link rel="modulepreload" href="escena.js?v=15">
-<link rel="modulepreload" href="assets/motor/three.js">
-<link rel="preload" href="assets/barberia.glb?v=5" as="fetch" crossorigin>
-<link rel="preload" href="assets/entorno.hdr?v=5" as="fetch" crossorigin>
+<link rel="stylesheet" href="estilo.css?v=10">
 </head>
 <body>
 <canvas id="escena" aria-hidden="true"></canvas>
@@ -23,6 +17,7 @@
 <!-- cartel apagado que se va encendiendo mientras carga el 3D, en el mismo lugar que el cartel de la fachada -->
 <div id="carga" class="carga" aria-hidden="true"><span class="tubo" data-texto="Real Barber Shop">Real Barber Shop</span></div>
 
+<aside hidden id="aviso-3d" role="status"><span></span><button type="button" aria-label="Cerrar aviso">×</button></aside>
 <header class="barra">
   <a class="marca" href="#inicio">Real Barber Shop</a>
   <nav aria-label="Secciones">
@@ -162,7 +157,9 @@
 </footer>
 
 <script src="reservas.js?v=4"></script>
-<script src="app.js?v=6"></script>
-<script type="module" src="escena.js?v=15"></script>
+<script src="app.js?v=7"></script>
+<script src="motor.js?v=1"></script>
+<script src="modelo.js?v=1"></script>
+<script src="escena.js?v=16"></script>
 </body>
 </html>

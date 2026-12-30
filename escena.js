@@ -1,8 +1,12 @@
+(async function iniciarBarberia() {
+'use strict';
 // Escena 3D de la barbería: modelo de Blender con la luz horneada en Cycles (assets/barberia.glb) y reflejos de un
 // panorama 360° del interior (assets/entorno.hdr). La cámara entra al local según el scroll y, en la reserva, va a la
 // silla del barbero que se elige (evento «reserva» de app.js).
 // Fuente editable: assets-src/barberia.blend. Si WebGL o la carga fallan, la página sigue igual sin 3D.
-import * as THREE from './assets/motor/three.js';
+let renderer;
+const THREE = window.MotorBarberia;
+if (!THREE || !window.archivosBarberia) { sin3d(); return; }
 const { GLTFLoader, DRACOLoader, RGBELoader, Reflector, EffectComposer, RenderPass, UnrealBloomPass, OutputPass } = THREE;
 
 const canvas = document.getElementById('escena');
@@ -11,7 +15,7 @@ const quieto = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const liviano = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
 const { smoothstep, clamp } = THREE.MathUtils;
 
-let renderer;
+
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 } catch (e) {
@@ -30,9 +34,29 @@ if (renderer) {
 // sin escena queda encendido el cartel de la carga
 function sin3d() {
   document.documentElement.classList.add('sin3d');
+  const aviso = document.getElementById('aviso-3d');
+  if (aviso) {
+    aviso.hidden = false;
+    aviso.querySelector('span').textContent = !window.MotorBarberia || !window.archivosBarberia && !renderer
+      ? 'Faltan archivos de la escena 3D. Abre la versión HTML completa.'
+      : !renderer ? 'El navegador no pudo iniciar WebGL 2. Activa la aceleración gráfica y reinícialo.'
+      : 'No se pudo iniciar la escena 3D. Recarga para volver a intentarlo.';
+    aviso.querySelector('button').onclick = () => { aviso.hidden = true; };
+  }
 }
 
 async function iniciar() {
+  canvas.addEventListener('webglcontextlost', (evento) => {
+    evento.preventDefault();
+    document.documentElement.classList.remove('listo');
+    sin3d();
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    document.documentElement.classList.remove('sin3d');
+    document.documentElement.classList.add('listo');
+    document.getElementById('aviso-3d').hidden = true;
+    solicitar();
+  });
   renderer.toneMapping = THREE.AgXToneMapping; // el mismo tono que Blender
   renderer.toneMappingExposure = 1.0;
 
@@ -46,14 +70,34 @@ async function iniciar() {
     if (e.total) progreso[clave] = Math.min(1, e.loaded / e.total);
     carga?.style.setProperty('--c', (progreso.glb * 0.85 + progreso.hdr * 0.15).toFixed(3));
   };
-  const draco = new DRACOLoader().setDecoderPath('assets/motor/').setWorkerLimit(liviano ? 2 : 4).preload();
+  // El modelo, el entorno y Draco se distribuyen juntos en modelo.js.
+  // Los blobs se crean en este documento, incluso si se abre con doble clic.
+  const urls = new Map();
+  const gestor = new THREE.LoadingManager();
+  gestor.setURLModifier((ruta) => {
+    const clave = ruta.split('?')[0];
+    const contenido = window.archivosBarberia[clave];
+    if (typeof contenido !== 'string') return ruta;
+    if (!urls.has(clave)) {
+      const bytes = typeof Uint8Array.fromBase64 === 'function'
+        ? Uint8Array.fromBase64(contenido)
+        : Uint8Array.from(atob(contenido), c => c.charCodeAt(0));
+      const type = clave.endsWith('.js') ? 'text/javascript' : clave.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream';
+      urls.set(clave, URL.createObjectURL(new Blob([bytes], { type })));
+    }
+    return urls.get(clave);
+  });
+  const draco = new DRACOLoader(gestor).setDecoderPath('assets/motor/').setWorkerLimit(liviano ? 2 : 4).preload();
   const [gltf, entorno] = await Promise.all([
-    new GLTFLoader().setDRACOLoader(draco).loadAsync('assets/barberia.glb?v=5', pct('glb')),
-    new RGBELoader().loadAsync('assets/entorno.hdr?v=5', pct('hdr')),
+    new GLTFLoader(gestor).setDRACOLoader(draco).loadAsync('assets/barberia.glb?v=5', pct('glb')),
+    new RGBELoader(gestor).loadAsync('assets/entorno.hdr?v=5', pct('hdr')),
     document.fonts.load('600 64px "Grenze Gotisch"', window.CARTEL.texto).catch(() => {}), // los neones se dibujan con estas letras
     document.fonts.load('600 64px "Archivo"', 'Barbería').catch(() => {}),
-  ]);
-  draco.dispose();
+  ]).finally(() => {
+    draco.dispose();
+    for (const url of urls.values()) URL.revokeObjectURL(url);
+    delete window.archivosBarberia;
+  });
   entorno.mapping = THREE.EquirectangularReflectionMapping;
   escena.environment = entorno;
   escena.add(gltf.scene);
@@ -376,6 +420,7 @@ async function iniciar() {
 
   function cuadro() {
     pendiente = false;
+    if (renderer.getContext().isContextLost()) return;
     const ahora = performance.now();
     const dt = ultimoCuadro ? clamp((ahora - ultimoCuadro) / 1000, 0, 0.1) : 1 / 60;
     if (ultimoCuadro && !rapido) {
@@ -521,3 +566,5 @@ function texturaPoste() {
   t.repeat.set(2, 3.5);
   return t;
 }
+
+})();
