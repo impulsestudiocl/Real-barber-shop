@@ -1,3 +1,17 @@
+@font-face {
+  font-family: 'Grenze Gotisch';
+  src: url('assets/fuentes/grenze-gotisch.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Archivo';
+  src: url('assets/fuentes/archivo.woff2') format('woff2');
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  font-display: swap;
+}
+
 /* Todo sale del local: muros pizarra, azulejo negro, latón por fuera y luz fría por dentro de las lámparas.
    Latón = lo que se puede hacer. Luz fría = lo que está elegido. */
 :root {
@@ -37,7 +51,21 @@ h3:focus { outline: none; }
 /* el corte de navaja: app.js abre el recorte en diagonal y pasa el filo por el borde */
 .corte { position: relative; display: inline-block; }
 .corte::after { content: ''; position: absolute; top: -14%; bottom: -18%; left: 0; width: 3px; background: linear-gradient(transparent, #fff 25% 75%, transparent); opacity: 0; }
-.js .vereda .corte:not(.visto), .js .tablero :is(.corte, li, .pie-menu):not(.visto), .js .texto :is(.corte, p):not(.visto), .js .ubicacion .corte:not(.visto) { clip-path: inset(0 100% 0 0); } /* tapado, no oculto: los lectores de pantalla lo leen igual */
+/* El recorte se abre al entrar desde cualquiera de los dos bordes. Sin
+   timeline vinculada al scroll, el contenido se ve completo de inmediato. */
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    :is(.tablero, .texto, .ubicacion) :is(.corte, .menu li, .pie-menu, .texto p, .estado):not(:focus-within) {
+      animation: filo auto linear both;
+      animation-timeline: view(block);
+    }
+    @keyframes filo {
+      0% { clip-path: polygon(-20% -20%, 0% -20%, -20% 120%, -20% 120%); }
+      8%, 92% { clip-path: polygon(-20% -20%, 120% -20%, 100% 120%, -20% 120%); }
+      100% { clip-path: polygon(120% -20%, 120% -20%, 100% 120%, 100% 120%); }
+    }
+  }
+}
 
 /* lvh: el alto no cambia cuando el celular esconde la barra de direcciones, así la escena no salta */
 #escena { position: fixed; inset: 0; width: 100%; height: 100%; height: 100lvh; display: block; visibility: hidden; }

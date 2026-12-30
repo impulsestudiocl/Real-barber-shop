@@ -2,15 +2,8 @@
 // panorama 360° del interior (assets/entorno.hdr). La cámara entra al local según el scroll y, en la reserva, va a la
 // silla del barbero que se elige (evento «reserva» de app.js).
 // Fuente editable: assets-src/barberia.blend. Si WebGL o la carga fallan, la página sigue igual sin 3D.
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
-import { Reflector } from 'three/addons/objects/Reflector.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import * as THREE from './assets/motor/three.js';
+const { GLTFLoader, DRACOLoader, RGBELoader, Reflector, EffectComposer, RenderPass, UnrealBloomPass, OutputPass } = THREE;
 
 const canvas = document.getElementById('escena');
 const carga = document.getElementById('carga');
@@ -20,7 +13,7 @@ const { smoothstep, clamp } = THREE.MathUtils;
 
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
 } catch (e) {
   console.warn('Sin WebGL, la página sigue sin 3D.', e);
   sin3d();
@@ -40,8 +33,6 @@ function sin3d() {
 }
 
 async function iniciar() {
-  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
-  renderer.setSize(innerWidth, innerHeight, false);
   renderer.toneMapping = THREE.AgXToneMapping; // el mismo tono que Blender
   renderer.toneMappingExposure = 1.0;
 
@@ -55,13 +46,14 @@ async function iniciar() {
     if (e.total) progreso[clave] = Math.min(1, e.loaded / e.total);
     carga?.style.setProperty('--c', (progreso.glb * 0.85 + progreso.hdr * 0.15).toFixed(3));
   };
-  const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
+  const draco = new DRACOLoader().setDecoderPath('assets/motor/').setWorkerLimit(liviano ? 2 : 4).preload();
   const [gltf, entorno] = await Promise.all([
     new GLTFLoader().setDRACOLoader(draco).loadAsync('assets/barberia.glb?v=5', pct('glb')),
     new RGBELoader().loadAsync('assets/entorno.hdr?v=5', pct('hdr')),
     document.fonts.load('600 64px "Grenze Gotisch"', window.CARTEL.texto).catch(() => {}), // los neones se dibujan con estas letras
     document.fonts.load('600 64px "Archivo"', 'Barbería').catch(() => {}),
   ]);
+  draco.dispose();
   entorno.mapping = THREE.EquirectangularReflectionMapping;
   escena.environment = entorno;
   escena.add(gltf.scene);
@@ -154,7 +146,6 @@ async function iniciar() {
     return malla;
   }
   const brillo = (malla, v) => { malla.material.color.setScalar(v); malla.userData.halo?.color.setScalar(v * 0.42); malla.visible = v > 0.01; };
-  const parpadeo = (t) => (t < 0 ? 0 : t < 0.07 ? 1 : t < 0.15 ? 0.1 : t < 0.22 ? 0.85 : t < 0.3 ? 0.05 : t < 0.34 ? 1 : t < 0.4 ? 0.3 : 1); // arranque de un tubo
 
   const cartel = neon(window.CARTEL.texto, { em: window.CARTEL.em, color: '#ffe9bd', borde: '#ffb54d' });
   cartel.position.set(0, window.CARTEL.y, window.CARTEL.z);
@@ -198,13 +189,12 @@ async function iniciar() {
   }
 
   let cuadros = 0;
+  const espejos = [];
   if (!liviano) {
     // espejos con reflejo real de la escena
-    const r = Math.min(devicePixelRatio, 1.5) * 0.6;
-    const espejos = [];
     for (const [nombre, ancho, alto, x, y, z] of [['espejo_izq', 15, 1.5, -3.49, 1.75, -8.5], ['espejo_der', 6.6, 1.4, 3.485, 1.75, -7]]) {
       const viejo = nodo(nombre);
-      const espejo = new Reflector(new THREE.PlaneGeometry(ancho, alto), { textureWidth: innerWidth * r, textureHeight: innerHeight * r, color: 0x9aa0a6, clipBias: 0.003 });
+      const espejo = new Reflector(new THREE.PlaneGeometry(ancho, alto), { textureWidth: 1, textureHeight: 1, multisample: 0, color: 0x9aa0a6, clipBias: 0.003 });
       espejo.rotation.y = x < 0 ? Math.PI / 2 : -Math.PI / 2;
       espejo.position.set(x, y, z);
       // se turnan, uno por cuadro; dentro de un reflejo, el otro espejo es el del modelo (si no, muestra una imagen torcida)
@@ -232,11 +222,11 @@ async function iniciar() {
     const x = [...inicial], vel = x.map(() => 0);
     return {
       x,
-      seguir(meta, dt) {
+      seguir(meta, dt, inmediato = false) {
         const e = Math.exp(-w * dt);
         for (let i = 0; i < x.length; i++) {
           const d = x[i] - meta[i];
-          if (quieto || (Math.abs(d) < 4e-4 && Math.abs(vel[i]) < 1e-3)) { if (d) vivo = true; x[i] = meta[i]; vel[i] = 0; continue; }
+          if (inmediato || quieto || (Math.abs(d) < 4e-4 && Math.abs(vel[i]) < 1e-3)) { if (d) vivo = true; x[i] = meta[i]; vel[i] = 0; continue; }
           const a = (vel[i] + w * d) * dt;
           x[i] = meta[i] + (d + a) * e;
           vel[i] = (vel[i] - w * a) * e;
@@ -260,6 +250,7 @@ async function iniciar() {
   addEventListener('reserva', ({ detail }) => {
     if (detail.paso === 'listo' && reserva.paso !== 'listo') (sillas[detail.silla - 1] || sillas[5]).vueltas++; // una vuelta completa al confirmar
     reserva = detail;
+    solicitar();
   });
 
   // ---------- recorrido de cámara (un punto por sección [data-cam]) ----------
@@ -275,14 +266,14 @@ async function iniciar() {
   let tops = [], hojas = { reserva: 0, mapa: 0 };
   // la cámara espera en cada parada mientras se lee la sección y viaja recién cuando su final entra en pantalla
   const medir = () => {
+    solicitar();
     tops = anclas.map((el) => {
       const r = el.getBoundingClientRect();
       return { llega: r.top + scrollY, sale: r.top + scrollY + Math.max(0, r.height - innerHeight) };
     });
     hojas = { tablero: tablero.offsetTop / innerHeight, reserva: hojaReserva.offsetWidth, mapa: hojaMapa.offsetWidth, borde: hojaReserva.getBoundingClientRect().top + scrollY, bordeMapa: hojaMapa.getBoundingClientRect().top + scrollY };
   };
-  function avance() {
-    const y = scrollY;
+  function avance(y) {
     for (let i = 0; i < tops.length - 1; i++) {
       if (y <= tops[i].sale) return i;
       if (y < tops[i + 1].llega) return i + (y - tops[i].sale) / (tops[i + 1].llega - tops[i].sale);
@@ -291,22 +282,40 @@ async function iniciar() {
   }
 
   // ---------- render ----------
-  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: liviano ? 2 : 4 })); // samples: sin esto los bordes salen dentados
-  composer.addPass(new RenderPass(escena, camara));
-  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.4, 1.0));
-  composer.addPass(new OutputPass());
-
-  let ancho = 0, alto = 0, vertical = false, redibujar = true;
+  // Dos tamaños estables: no se reasignan texturas ni se cambia el tamaño
+  // del canvas en pleno gesto. Ambos conservan la luz de los neones y el tono.
+  function crearPase(samples) {
+    const pase = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples }));
+    pase.addPass(new RenderPass(escena, camara));
+    pase.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.35, 0.4, 1.0));
+    pase.addPass(new OutputPass());
+    return pase;
+  }
+  const detalle = crearPase(liviano ? 2 : 4);
+  const movimiento = crearPase(0);
+  let ancho = 0, alto = 0, vertical = false, escala = 0;
+  let preparado = false, pendiente = false, reposo = 0;
+  function solicitar() {
+    reposo = 0;
+    if (!preparado || pendiente || document.hidden) return;
+    pendiente = true;
+    requestAnimationFrame(cuadro);
+  }
   function ajustar() {
     medir();
-    // el tamaño sale del canvas (100lvh): el teclado y la barra de direcciones del celular no obligan a rehacer la escena
+    // 100lvh evita reasignar la escena al ocultarse la barra del celular.
     const w = canvas.clientWidth, h = canvas.clientHeight;
-    if (w === ancho && h === alto) return;
+    if (!w || !h) return;
+    const ratio = Math.min(devicePixelRatio, 1.75, Math.sqrt((liviano ? 1100000 : 2200000) / (w * h)));
+    if (w === ancho && h === alto && escala === ratio) return;
     ancho = w;
     alto = h;
-    redibujar = true;
-    renderer.setSize(w, h, false);
-    composer.setSize(w, h);
+    escala = ratio;
+    const x = Math.round(w * ratio), y = Math.round(h * ratio);
+    renderer.setSize(x, y, false);
+    detalle.setSize(x, y);
+    movimiento.setSize(Math.round(x * 0.68), Math.round(y * 0.68));
+    for (const { espejo } of espejos) espejo.getRenderTarget().setSize(Math.round(x / 2), Math.round(y / 2));
     camara.aspect = w / h;
     vertical = w < h;
     camara.fov = window.CARTEL.fov(vertical);
@@ -317,11 +326,13 @@ async function iniciar() {
     colgarPalabras(vertical);
   }
   addEventListener('resize', ajustar);
-  new ResizeObserver(medir).observe(document.body);
+  const observador = new ResizeObserver(medir);
+  for (const el of anclas) observador.observe(el);
+  addEventListener('pageshow', ajustar);
   ajustar();
 
   const raton = [0, 0], ratonSuave = resorte([0, 0], 4);
-  if (!quieto && !liviano) addEventListener('pointermove', (e) => { raton[0] = e.clientX / innerWidth - 0.5; raton[1] = 0.5 - e.clientY / innerHeight; });
+  if (!quieto && !liviano) addEventListener('pointermove', (e) => { raton[0] = e.clientX / innerWidth - 0.5; raton[1] = 0.5 - e.clientY / innerHeight; solicitar(); });
 
   // Dónde se para la cámara para mirar la silla n: al otro lado del pasillo, un poco más cerca de la puerta
   function poseSilla(n) {
@@ -330,70 +341,98 @@ async function iniciar() {
   }
 
   const pos = new THREE.Vector3(), obj = new THREE.Vector3(), tmp = new THREE.Vector3();
-  const reloj = new THREE.Clock();
-  let f = avance();
   const enReserva = resorte(poseSilla(reserva.silla || 6), 2.6);
   const inclina = resorte(NADA, 4);
-  const corre = resorte([0, f < 0.5 ? window.CARTEL.sube : 0], 5);
   const foco = resorte([sillas[5].o.position.x, sillas[5].o.position.z, 0], 3.4);
   const encendidas = resorte(sillas.map(() => 0), 5);
-  let t = quieto || f > 0.35 ? 9 : 0; // segundos desde que se abre el local; si se entra más abajo, ya está encendido
-  let tPalabras = -1;
+  // El desplazamiento real (rueda, dedo, teclado, anclas o historial) es
+  // el único reloj del recorrido. La velocidad solo regula el coste del dibujo.
+  let anteriorY = scrollY, anteriorT = performance.now(), rapidoHasta = 0;
+  let ultimoCuadro = 0, rapido = false, restaurar = 0;
+  let lentos = 0;
+  // No hace falta renderizar mientras se espera la recuperación de calidad.
+  function recuperarDetalle() {
+    const restante = rapidoHasta - performance.now();
+    if (restante > 0) restaurar = setTimeout(recuperarDetalle, Math.ceil(restante));
+    else { restaurar = 0; if (rapido) solicitar(); }
+  }
+  function desplazar() {
+    const ahora = performance.now();
+    const distancia = Math.abs(scrollY - anteriorY) / Math.max(1, innerHeight);
+    const ms = clamp(ahora - anteriorT, 8, 60);
+    // También al desplazarse despacio si el equipo no sostiene 30 fps.
+    if (distancia > 0.12 || distancia * 1000 / ms > 1.35 || lentos >= 3) {
+      rapidoHasta = ahora + 160;
+      if (!restaurar) restaurar = setTimeout(recuperarDetalle, 160);
+    }
+    anteriorT = ahora;
+    anteriorY = scrollY;
+    solicitar();
+  }
+  addEventListener('scroll', desplazar, { passive: true });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { ultimoCuadro = 0; ajustar(); }
+  });
 
-  document.addEventListener('visibilitychange', () => { redibujar = true; });
-
-  let lento = 0.016, ratio = renderer.getPixelRatio(), detenida = 0;
   function cuadro() {
-    requestAnimationFrame(cuadro);
-    const dt = Math.min(reloj.getDelta(), 0.1);
-    vivo = redibujar;
-    redibujar = false;
-
-    const meta = avance();
-    if (f !== meta) vivo = true;
-    f = quieto || Math.abs(meta - f) < 0.0005 ? meta : f + (meta - f) * (1 - Math.exp(-dt * 4.5));
+    pendiente = false;
+    const ahora = performance.now();
+    const dt = ultimoCuadro ? clamp((ahora - ultimoCuadro) / 1000, 0, 0.1) : 1 / 60;
+    if (ultimoCuadro && !rapido) {
+      lentos = clamp(lentos + (dt > 0.034 ? 1 : -1), 0, 5);
+    }
+    ultimoCuadro = ahora;
+    vivo = false;
+    const y = scrollY;
+    const f = avance(y);
     const u = f / (camino.points.length - 1);
     camino.getPoint(u, pos);
     mirada.getPoint(u, obj);
 
-    // apertura: el cartel parpadea y prende la fachada; después las luces de adentro, de la puerta al fondo
-    if (t < 4) { t += dt; vivo = true; }
-    const prende = parpadeo(t - 0.15);
-    brillo(cartel, 2.7 * Math.max(0.12, prende));
-    brillo(bajada, 2.4 * parpadeo(t - 0.75));
-    luz.uCalle.value = 0.08 + 0.92 * smoothstep(t, 0.15, 1.3) * (0.35 + 0.65 * prende);
-    luz.uOnda.value = 3 - 33 * smoothstep(t, 0.9, 3.6);
-    brillo(fondo, 1.6 * smoothstep(t, 2.6, 3.2) * (0.12 + 0.88 * (f < 0.6 ? 1 - smoothstep(f, 0.2, 0.6) : smoothstep(f, 1.6, 2.2)))); // baja mientras están las otras tres
+    // La fachada ya está encendida al abrir. La onda avanza hacia el
+    // fondo al acercarse a la puerta y se repliega al volver a la calle.
+    const entrada = smoothstep(f, 0, 0.94);
+    brillo(cartel, 2.7);
+    brillo(bajada, 2.4);
+    luz.uCalle.value = 1 - 0.35 * smoothstep(f, 0.62, 1);
+    luz.uOnda.value = quieto ? -30 : -9 - 21 * entrada;
+    const lejos = 1 - smoothstep(f, 0.2, 0.65) + smoothstep(f, 1.6, 2.2);
+    brillo(fondo, 1.6 * (0.12 + 0.88 * lejos));
 
-    // las tres palabras prenden una tras otra al llegar a la puerta y se apagan al pasar
-    if (f > 0.66 && f < 2) { if (tPalabras < 0) tPalabras = 0; if (tPalabras < 3) { tPalabras += dt; vivo = true; } } else tPalabras = -1;
-    const sale = 1 - smoothstep(f, 1.35, 1.75);
-    palabras.forEach((p, i) => brillo(p.malla, 1.5 * sale * (quieto ? +(tPalabras >= 0) : parpadeo(tPalabras - i * 0.45))));
+    // Llegar de golpe a #lema muestra las tres palabras en ese mismo cuadro.
+    // La última en encenderse es la primera en apagarse al retroceder.
+    palabras.forEach((p, i) => {
+      const inicio = 0.58 + 0.12 * i;
+      const fin = 1.24 + 0.12 * i;
+      const nivel = smoothstep(f, inicio, inicio + 0.13) * (1 - smoothstep(f, fin, fin + 0.24));
+      brillo(p.malla, 1.5 * nivel);
+    });
 
     // «Servicios»: se inclina hacia las herramientas del que se mira
     const cerca = clamp(1 - Math.abs(f - 2) / 0.6, 0, 1);
-    const [ix, iy, iz, jx, jy, jz] = inclina.seguir((cerca > 0 && HERRAMIENTAS[reserva.herramienta]) || NADA, dt);
+    const [ix, iy, iz, jx, jy, jz] = inclina.seguir((cerca > 0 && HERRAMIENTAS[reserva.herramienta]) || NADA, dt, !cerca);
     pos.add(tmp.set(ix, iy, iz).multiplyScalar(cerca));
     obj.add(tmp.set(jx, jy, jz).multiplyScalar(cerca));
 
     // «Reservar»: la cámara va a la silla, la única que queda a plena luz
     const pR = smoothstep(1 - Math.abs(f - 4), 0.15, 1);
     const n = reserva.silla || 6;
-    const [cx, cy, cz, ox, oy, oz] = enReserva.seguir(poseSilla(n), dt);
+    const [cx, cy, cz, ox, oy, oz] = enReserva.seguir(poseSilla(n), dt, !pR);
     pos.lerp(tmp.set(cx, cy, cz), pR);
     obj.lerp(tmp.set(ox, oy, oz), pR);
     const s = sillas[n - 1].o.position;
-    const [fx, fz, fw] = foco.seguir([s.x, s.z, reserva.silla ? 1 : 0], dt);
+    const [fx, fz, fw] = foco.seguir([s.x, s.z, reserva.silla ? 1 : 0], dt, !pR);
     luz.uFoco.value.set(fx, fz, 2.1, fw * pR);
     focoSilla.position.set(fx * 0.55, 3.2, fz + 0.9);
     focoSilla.target.position.set(fx, 0.6, fz);
     focoSilla.intensity = 26 * pR;
-    const prendidas = encendidas.seguir(sillas.map((_, i) => (reserva.silla === i + 1 ? 1 : 0)), dt);
+    const prendidas = encendidas.seguir(sillas.map((_, i) => (reserva.silla === i + 1 ? 1 : 0)), dt, !pR);
     sillas.forEach((x, i) => {
-      const mira = pR > 0.3 && i === n - 1 && reserva.elegida !== false; // al elegirla se da vuelta hacia ti
+      const mira = i === n - 1 && reserva.elegida !== false; // al elegirla se da vuelta hacia ti
       const [px, , pz] = poseSilla(i + 1);
       const angulo = mira ? Math.atan2(px - x.o.position.x, pz - x.o.position.z) - x.lado * 0.5 : x.frente;
-      x.o.rotation.set(0, x.giro.seguir([angulo + x.vueltas * 2 * Math.PI], dt)[0], 0);
+      const giro = x.giro.seguir([angulo + x.vueltas * 2 * Math.PI], dt, !pR)[0];
+      x.o.rotation.set(0, x.frente + (giro - x.frente - x.vueltas * 2 * Math.PI) * pR, 0);
       lamparas[x.lampara].emissiveIntensity = 4 + 8 * prendidas[i] * pR;
     });
 
@@ -406,11 +445,10 @@ async function iniciar() {
     // las hojas tapan media pantalla: corre el encuadre para que lo que importa quede en la parte libre
     const pU = smoothstep(f, 4.1, 5);
     const enPuerta = (1 - smoothstep(f, 0, 0.6)) * window.CARTEL.sube;
-    const libre = (borde) => clamp((borde - scrollY) / alto, 0.2, 0.5);
-    const destino = vertical || hojas.reserva >= ancho * 0.9
+    const libre = (borde) => clamp((borde - y) / alto, 0.2, 0.5);
+    const [dx, dy] = vertical || hojas.reserva >= ancho * 0.9
       ? [0, enPuerta + cerca * Math.max(0, 0.4 - hojas.tablero / 2) + pR * (0.46 - libre(hojas.borde) / 2) + pU * (0.46 - libre(hojas.bordeMapa) / 2)]
       : [(pR * hojas.reserva - pU * hojas.mapa) / 2 / ancho, enPuerta];
-    const [dx, dy] = corre.seguir(destino, dt);
     camara.setViewOffset(ancho, alto, -dx * ancho, dy * alto, ancho, alto);
 
     const abierta = 1 - smoothstep(pos.z, 2.2, 6);
@@ -418,33 +456,45 @@ async function iniciar() {
     puertaDer.rotation.y = -abierta * 1.3;
     if (!quieto && f < 0.8) { rayas.offset.y = (rayas.offset.y + dt * 0.25) % 1; vivo = true; }
 
-    // con todo detenido no redibuja: menos batería y calor. Los cuadros de gracia son para que se asienten los dos espejos.
-    detenida = vivo ? 0 : detenida + 1;
-    if (detenida > 3) return;
-    cuadros++;
-    // equipos lentos: baja la nitidez de a poco hasta sostener unos 40 cuadros por segundo
-    if (dt < 0.1) lento += (dt - lento) * 0.05; // 0.1 es el tope: pestaña en segundo plano, no equipo lento
-    if (cuadros % 45 === 0 && lento > 0.025 && ratio > 0.75) {
-      ratio = Math.max(0.75, ratio - 0.25);
-      renderer.setPixelRatio(ratio);
-      composer.setPixelRatio(ratio);
-      canvas.dataset.nitidez = ratio;
+    // A alta velocidad se usan los espejos del modelo. Al frenar, cada
+    // espejo recupera su propio reflejo en uno de los dos cuadros siguientes.
+    const aligerar = ahora < rapidoHasta;
+    if (rapido !== aligerar) {
+      rapido = aligerar;
+      for (const { espejo, viejo } of espejos) {
+        espejo.visible = !rapido;
+        viejo.visible = rapido;
+      }
+      reposo = 0;
     }
-    composer.render();
+    cuadros++;
+    (rapido ? movimiento : detalle).render();
+    // En reposo basta un cuadro. Con reflejos alternos, uno por espejo.
+    const necesarios = rapido || !espejos.length ? 1 : 2;
+    reposo = vivo ? 0 : reposo + 1;
+    if (reposo < necesarios) {
+      pendiente = true;
+      requestAnimationFrame(cuadro);
+    } else ultimoCuadro = 0;
   }
   // Texturas y shaders de a poco: si todo se prepara en el primer cuadro, la página se congela cerca de un segundo.
-  const respiro = () => new Promise((ok) => setTimeout(ok, 4));
+  const respiro = () => new Promise((ok) => setTimeout(ok, 0));
   const texturas = new Set();
   escena.traverse((o) => { if (o.isMesh) for (const x of Object.values(o.material)) if (x?.isTexture) texturas.add(x); });
+  let inicioLote = performance.now();
   for (const x of texturas) {
     renderer.initTexture(x);
-    await respiro();
+    if (performance.now() - inicioLote > 5) {
+      await respiro();
+      inicioLote = performance.now();
+    }
   }
-  renderer.setRenderTarget(composer.renderTarget1); // los shaders cambian según dónde se dibuja
+  renderer.setRenderTarget(detalle.renderTarget1); // los shaders cambian según dónde se dibuja
   await renderer.compileAsync(escena, camara);
   renderer.setRenderTarget(null);
   await respiro();
-  reloj.getDelta();
+  ajustar();
+  preparado = true;
   cuadro();
   document.documentElement.classList.add('listo');
   setTimeout(() => carga?.remove(), 500);

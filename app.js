@@ -34,7 +34,6 @@
   // ---------- movimiento: todo entra con el mismo corte de navaja, en diagonal ----------
   function cortar(elementos, { paso = 70, dura = 620, atras = false } = {}) {
     elementos.forEach((el, i) => {
-      el.classList.add('visto');
       if (quieto.matches) return;
       const w = el.offsetWidth, h = el.offsetHeight, k = h * 0.75, a = -h * 0.25, b = h * 1.3;
       const lado = (x) => `polygon(${-k}px ${a}px, ${x + k}px ${a}px, ${x}px ${b}px, ${-k}px ${b}px)`;
@@ -45,12 +44,9 @@
       if (el.classList.contains('corte')) el.animate({ transform: [`translateX(${-k}px) skewX(-31deg)`, `translateX(${w + k}px) skewX(-31deg)`], opacity: [0, 1, 1, 0] }, { ...t, pseudoElement: '::after' });
     });
   }
-  const alVer = new IntersectionObserver((entradas) => entradas.forEach((en) => {
-    if (!en.isIntersecting) return;
-    alVer.unobserve(en.target);
-    cortar($$('.corte, .menu li, .pie-menu, .texto p, .estado', en.target), { paso: 80 });
-  }), { threshold: 0.2 });
-  $$('.vereda, .tablero, .texto, .ubicacion .hoja').forEach((el) => alVer.observe(el));
+  // La portada tiene una sola entrada. Las demás secciones se revelan
+  // directamente según su posición en pantalla (estilo.css).
+  if (scrollY === 0 && !location.hash) cortar($$('.vereda .corte'), { paso: 80 });
 
   // ---------- estado de la reserva ----------
   const CLAVE = 'realbarber.reserva';
@@ -388,12 +384,25 @@
   new IntersectionObserver(([en]) => document.body.classList.toggle('reservando', en.isIntersecting), { rootMargin: '-25% 0px' }).observe(form);
   // Al entrar se camina sobre las letras de la vereda: crecen y pasan por debajo en vez de subir con la página
   const vereda = $('.vereda');
+  let ultimoPaso = -1;
   const caminar = () => {
-    const paso = Math.min(1, scrollY / innerHeight);
+    const paso = Math.max(0, Math.min(1, scrollY / innerHeight));
+    if (paso === ultimoPaso) return;
+    if (ultimoPaso === 0 && paso > 0) {
+      for (const titulo of $$('.corte', vereda)) {
+        for (const animacion of titulo.getAnimations({ subtree: true })) animacion.cancel();
+      }
+    }
+    ultimoPaso = paso;
     vereda.style.setProperty('--paso', paso.toFixed(4));
     vereda.style.visibility = paso < 1 ? '' : 'hidden';
   };
-  if (!quieto.matches) addEventListener('scroll', caminar, { passive: true });
+  if (!quieto.matches) {
+    caminar();
+    addEventListener('scroll', caminar, { passive: true });
+    addEventListener('resize', caminar);
+    addEventListener('pageshow', caminar);
+  }
 
   // ---------- inicio ----------
   const mia = guardada();
