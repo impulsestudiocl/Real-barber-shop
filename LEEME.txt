@@ -7,3 +7,6 @@ La escena usa WebGL 2. El motor, el modelo, el entorno y las tipografías están
 Para editar el recorrido y los neones usa escena.js. Los estilos y las tipografías están en estilo.css. La interfaz y las reservas se mantienen en app.js y reservas.js. motor.js agrupa Three.js 0.170.0 y los complementos de la escena. modelo.js contiene barberia.glb, entorno.hdr y el decodificador Draco en base64.
 
 Los datos de la agenda siguen siendo de ejemplo. Las fuentes de Blender se conservan en el proyecto original.
+
+Reflejos
+Los dos espejos siguen la posición de la cámara. Durante el scroll rápido se reduce el tamaño del reflejo, que se recupera al frenar. El espejo que aparece dentro de otro usa una versión difusa del entorno para limitar el trabajo gráfico. En escena.js puedes modificar la tabla acabados y el sombreado plata.

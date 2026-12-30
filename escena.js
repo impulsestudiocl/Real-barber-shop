@@ -55,6 +55,7 @@ async function iniciar() {
     document.documentElement.classList.remove('sin3d');
     document.documentElement.classList.add('listo');
     document.getElementById('aviso-3d').hidden = true;
+    invalidarEspejos = true;
     solicitar();
   });
   renderer.toneMapping = THREE.AgXToneMapping; // el mismo tono que Blender
@@ -149,7 +150,24 @@ async function iniciar() {
     materiales.add(o.material);
     return o.material;
   });
-  materiales.forEach(iluminar);
+  // La luz del HDR contiene las lámparas de todo el local. Dar al cuero
+  // una capa mate y ensanchar los brillos del metal evita los puntos blancos.
+  const acabados = {
+    cuero: [0.53, 0.88], cromo: [0.19, 0.78], oro: [0.26, 0.84],
+    laton: [0.30, 0.85], acero: [0.25, 0.86], negro_brillo: [0.31, 0.84],
+    B_muebles_cubierta: [0.23, 0.29], B_piso_piso_madera: [0.48, 0.34],
+    B_muebles_mueble: [0.38, 0.24], azulejo_negro: [0.26, 0.72]
+  };
+  for (const m of materiales) {
+    if (Object.hasOwn(acabados, m.name)) {
+      const [rugosidad, intensidad] = acabados[m.name];
+      m.envMap = entorno;
+      m.envMapIntensity = intensidad;
+      m.roughness = rugosidad;
+    }
+    if (m.name === 'cuero') { m.clearcoat = 0.12; m.clearcoatRoughness = 0.42; }
+    iluminar(m);
+  }
 
   // ---------- neones, dibujados con la letra de la página ----------
   for (const n of ['neon_cartel', 'neon_sub', 'neon_fondo']) nodo(n).visible = false;
@@ -232,30 +250,127 @@ async function iniciar() {
     }
   }
 
-  let cuadros = 0;
+  // ---------- espejos ----------
+  // Recortar el plano en coordenadas de cámara antes de proyectarlo evita
+  // gastar un render de toda la pantalla en una franja de espejo.
   const espejos = [];
-  if (!liviano) {
-    // espejos con reflejo real de la escena
-    for (const [nombre, ancho, alto, x, y, z] of [['espejo_izq', 15, 1.5, -3.49, 1.75, -8.5], ['espejo_der', 6.6, 1.4, 3.485, 1.75, -7]]) {
-      const viejo = nodo(nombre);
-      const espejo = new Reflector(new THREE.PlaneGeometry(ancho, alto), { textureWidth: 1, textureHeight: 1, multisample: 0, color: 0x9aa0a6, clipBias: 0.003 });
-      espejo.rotation.y = x < 0 ? Math.PI / 2 : -Math.PI / 2;
-      espejo.position.set(x, y, z);
-      // se turnan, uno por cuadro; dentro de un reflejo, el otro espejo es el del modelo (si no, muestra una imagen torcida)
-      const turno = espejos.push({ espejo, viejo }) - 1;
-      const reflejar = espejo.onBeforeRender;
-      const cambiar = (dentro) => espejos.forEach((x) => { if (x.espejo !== espejo) { x.espejo.visible = !dentro; x.viejo.visible = dentro; } });
-      let listo = false;
-      espejo.onBeforeRender = (...args) => {
-        if (listo && cuadros % 2 !== turno) return;
-        listo = true;
-        cambiar(true);
-        reflejar.apply(espejo, args);
-        cambiar(false);
-      };
-      viejo.parent.add(espejo);
-      viejo.visible = false;
+  let soloPoste = false, ultimoAvance = -1, invalidarEspejos = true;
+  const vistaReflejada = new THREE.PerspectiveCamera();
+  const planos = [p => p.w + p.z, p => p.w + p.x, p => p.w - p.x, p => p.w + p.y, p => p.w - p.y];
+  function recorte(espejo, cam) {
+    const { width, height } = espejo.geometry.parameters;
+    let poligono = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j]) =>
+      new THREE.Vector4(i * width / 2, j * height / 2, 0, 1)
+        .applyMatrix4(espejo.matrixWorld).applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix));
+    for (const distancia of planos) {
+      const salida = [];
+      let a = poligono[poligono.length - 1], da = distancia(a);
+      for (const b of poligono) {
+        const db = distancia(b);
+        if ((da < 0) !== (db < 0)) salida.push(a.clone().lerp(b, da / (da - db)));
+        if (db >= 0) salida.push(b);
+        a = b;
+        da = db;
+      }
+      if (salida.length < 3) return null;
+      poligono = salida;
     }
+    const xs = poligono.map(p => p.x / p.w), ys = poligono.map(p => p.y / p.w);
+    const izq = Math.min(...xs), der = Math.max(...xs), inf = Math.min(...ys), sup = Math.max(...ys);
+    const rx = (der - izq) / 2 + 0.008, ry = (sup - inf) / 2 + 0.008;
+    vistaReflejada.matrixWorld.copy(cam.matrixWorld);
+    vistaReflejada.far = cam.far;
+    // Al invertir el eje horizontal también se invierte el desplazamiento
+    // del encuadre de Reserva. Mantenerlo estiraba el borde de la textura.
+    const p = vistaReflejada.projectionMatrix.copy(cam.projectionMatrix).elements;
+    p[0] /= rx;
+    p[5] /= ry;
+    p[8] = -(p[8] + (der + izq) / 2) / rx;
+    p[9] = (p[9] + (sup + inf) / 2) / ry;
+    const buffer = espejo.getRenderTarget();
+    const calidad = rapido ? 0.5 : (liviano ? 0.78 : 1);
+    const w = clamp(Math.ceil(rx * canvas.width * calidad), 4, buffer.width);
+    const h = clamp(Math.ceil(ry * canvas.height * calidad), 4, buffer.height);
+    buffer.viewport.set(0, 0, w, h);
+    buffer.scissor.copy(buffer.viewport);
+    buffer.scissorTest = true;
+    espejo.material.uniforms.region.value.set(w / buffer.width, h / buffer.height, 1 / buffer.width, 1 / buffer.height);
+    return vistaReflejada;
+  }
+
+  // Plata ligeramente fría. Comprimir luces muy intensas antes del bloom
+  // evita que un tubo reflejado compita con el letrero principal.
+  const plata = {
+    ...Reflector.ReflectorShader,
+    uniforms: { ...Reflector.ReflectorShader.uniforms, region: { value: new THREE.Vector4() } },
+    fragmentShader: `
+      uniform sampler2D tDiffuse;
+      uniform vec4 region;
+      varying vec4 vUv;
+      void main() {
+        vec2 borde = 0.5 * region.zw;
+        vec2 uv = clamp((vUv.xy / vUv.w) * region.xy, borde, region.xy - borde);
+        // Difusión leve del vidrio. Ninguna muestra sale del recorte activo.
+        vec2 d = region.zw * 0.47;
+        vec2 a = max(borde, uv - d), b = min(region.xy - borde, uv + d);
+        vec3 c = texture2D(tDiffuse, uv).rgb * 0.44;
+        c += 0.14 * (texture2D(tDiffuse, a).rgb + texture2D(tDiffuse, b).rgb +
+                     texture2D(tDiffuse, vec2(a.x,b.y)).rgb + texture2D(tDiffuse, vec2(b.x,a.y)).rgb);
+        float pico = max(c.r, max(c.g, c.b));
+        c *= vec3(0.68, 0.71, 0.74) / (1.0 + 0.28 * max(0.0, pico - 0.55));
+        gl_FragColor = vec4(c + vec3(0.002, 0.003, 0.004), 1.0);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
+  };
+  const segundoRebote = new THREE.MeshStandardMaterial({
+    color: 0x91979f, metalness: 1, roughness: 0.36, envMap: entorno, envMapIntensity: 0.40
+  });
+  iluminar(segundoRebote);
+  for (const nombre of ['espejo_izq', 'espejo_der']) {
+    const soporte = nodo(nombre);
+    soporte.geometry.computeBoundingBox();
+    const medidas = soporte.geometry.boundingBox.getSize(new THREE.Vector3());
+    const espejo = new Reflector(new THREE.PlaneGeometry(medidas.x, medidas.z), {
+      textureWidth: 1, textureHeight: 1, multisample: 0, clipBias: 0.001, shader: plata
+    });
+    espejo.rotation.y = soporte.position.x < 0 ? Math.PI / 2 : -Math.PI / 2;
+    espejo.position.copy(soporte.position);
+    espejo.name = nombre + '_plano';
+    soporte.parent.add(espejo);
+    soporte.visible = false;
+    soporte.material = segundoRebote;
+    espejos.push({ espejo, soporte });
+    const reflejar = espejo.onBeforeRender;
+    const poseAnterior = camara.matrixWorld.clone();
+    const proyeccionAnterior = camara.projectionMatrix.clone();
+    espejo.onBeforeRender = (motor, sala, cam) => {
+      // El poste giratorio está en la calle, fuera del reflejo del salón.
+      if (soloPoste && poseAnterior.equals(cam.matrixWorld) &&
+          proyeccionAnterior.equals(cam.projectionMatrix)) return;
+      const vista = recorte(espejo, cam);
+      if (!vista) return;
+      // El segundo espejo no debe llamar de nuevo al primero.
+      const opuesto = espejos.find(x => x.espejo !== espejo);
+      opuesto.espejo.visible = false;
+      opuesto.soporte.visible = true;
+      for (const { malla } of palabras) {
+        malla.material.opacity = 0.09;
+        malla.userData.halo.opacity = 0.045;
+      }
+      try {
+        reflejar.call(espejo, motor, sala, vista);
+        poseAnterior.copy(cam.matrixWorld);
+        proyeccionAnterior.copy(cam.projectionMatrix);
+      } finally {
+        for (const { malla } of palabras) {
+          malla.material.opacity = 1;
+          malla.userData.halo.opacity = 1;
+        }
+        opuesto.soporte.visible = false;
+        opuesto.espejo.visible = true;
+      }
+    };
   }
   const puertaIzq = nodo('puerta_izq'), puertaDer = nodo('puerta_der');
 
@@ -338,15 +453,15 @@ async function iniciar() {
   const detalle = crearPase(liviano ? 2 : 4);
   const movimiento = crearPase(0);
   let ancho = 0, alto = 0, vertical = false, escala = 0;
-  let preparado = false, pendiente = false, reposo = 0;
+  let preparado = false, pendiente = false;
   function solicitar() {
-    reposo = 0;
     if (!preparado || pendiente || document.hidden) return;
     pendiente = true;
     requestAnimationFrame(cuadro);
   }
   function ajustar() {
     medir();
+    invalidarEspejos = true;
     // 100lvh evita reasignar la escena al ocultarse la barra del celular.
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
@@ -359,7 +474,9 @@ async function iniciar() {
     renderer.setSize(x, y, false);
     detalle.setSize(x, y);
     movimiento.setSize(Math.round(x * 0.68), Math.round(y * 0.68));
-    for (const { espejo } of espejos) espejo.getRenderTarget().setSize(Math.round(x / 2), Math.round(y / 2));
+    for (const { espejo } of espejos) {
+      espejo.getRenderTarget().setSize(Math.min(x, liviano ? 448 : 960), Math.min(y, liviano ? 384 : 640));
+    }
     camara.aspect = w / h;
     vertical = w < h;
     camara.fov = window.CARTEL.fov(vertical);
@@ -501,23 +618,14 @@ async function iniciar() {
     puertaDer.rotation.y = -abierta * 1.3;
     if (!quieto && f < 0.8) { rayas.offset.y = (rayas.offset.y + dt * 0.25) % 1; vivo = true; }
 
-    // A alta velocidad se usan los espejos del modelo. Al frenar, cada
-    // espejo recupera su propio reflejo en uno de los dos cuadros siguientes.
+    // Ambos espejos siguen el cuadro actual, también al cambiar de sentido.
     const aligerar = ahora < rapidoHasta;
-    if (rapido !== aligerar) {
-      rapido = aligerar;
-      for (const { espejo, viejo } of espejos) {
-        espejo.visible = !rapido;
-        viejo.visible = rapido;
-      }
-      reposo = 0;
-    }
-    cuadros++;
+    soloPoste = !invalidarEspejos && f < 0.8 && f === ultimoAvance && rapido === aligerar;
+    invalidarEspejos = false;
+    ultimoAvance = f;
+    rapido = aligerar;
     (rapido ? movimiento : detalle).render();
-    // En reposo basta un cuadro. Con reflejos alternos, uno por espejo.
-    const necesarios = rapido || !espejos.length ? 1 : 2;
-    reposo = vivo ? 0 : reposo + 1;
-    if (reposo < necesarios) {
+    if (vivo) {
       pendiente = true;
       requestAnimationFrame(cuadro);
     } else ultimoCuadro = 0;
