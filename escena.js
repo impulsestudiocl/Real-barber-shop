@@ -1,0 +1,473 @@
+// Escena 3D de la barbería: modelo de Blender con la luz horneada en Cycles (assets/barberia.glb) y reflejos de un
+// panorama 360° del interior (assets/entorno.hdr). La cámara entra al local según el scroll y, en la reserva, va a la
+// silla del barbero que se elige (evento «reserva» de app.js).
+// Fuente editable: assets-src/barberia.blend. Si WebGL o la carga fallan, la página sigue igual sin 3D.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+import { Reflector } from 'three/addons/objects/Reflector.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+const canvas = document.getElementById('escena');
+const carga = document.getElementById('carga');
+const quieto = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const liviano = matchMedia('(max-width: 760px), (pointer: coarse)').matches;
+const { smoothstep, clamp } = THREE.MathUtils;
+
+let renderer;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+} catch (e) {
+  console.warn('Sin WebGL, la página sigue sin 3D.', e);
+  sin3d();
+}
+if (renderer) {
+  try {
+    await iniciar();
+  } catch (e) {
+    console.warn('No se pudo cargar la escena 3D.', e);
+    sin3d();
+  }
+}
+
+// sin escena queda encendido el cartel de la carga
+function sin3d() {
+  document.documentElement.classList.add('sin3d');
+}
+
+async function iniciar() {
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+  renderer.setSize(innerWidth, innerHeight, false);
+  renderer.toneMapping = THREE.AgXToneMapping; // el mismo tono que Blender
+  renderer.toneMappingExposure = 1.0;
+
+  const escena = new THREE.Scene();
+  escena.background = new THREE.Color(0x030405);
+  escena.fog = new THREE.Fog(0x030405, 18, 42);
+  const camara = new THREE.PerspectiveCamera(52, innerWidth / innerHeight, 0.05, 80);
+
+  const progreso = { glb: 0, hdr: 0 };
+  const pct = (clave) => (e) => {
+    if (e.total) progreso[clave] = Math.min(1, e.loaded / e.total);
+    carga?.style.setProperty('--c', (progreso.glb * 0.85 + progreso.hdr * 0.15).toFixed(3));
+  };
+  const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
+  const [gltf, entorno] = await Promise.all([
+    new GLTFLoader().setDRACOLoader(draco).loadAsync('assets/barberia.glb?v=5', pct('glb')),
+    new RGBELoader().loadAsync('assets/entorno.hdr?v=5', pct('hdr')),
+    document.fonts.load('600 64px "Grenze Gotisch"', window.CARTEL.texto).catch(() => {}), // los neones se dibujan con estas letras
+    document.fonts.load('600 64px "Archivo"', 'Barbería').catch(() => {}),
+  ]);
+  entorno.mapping = THREE.EquirectangularReflectionMapping;
+  escena.environment = entorno;
+  escena.add(gltf.scene);
+
+  // ---------- luz del local ----------
+  // La luz viene horneada en las texturas; esto la enciende por partes sin luces nuevas:
+  // uCalle la fachada, uOnda el interior desde la puerta hacia el fondo, y uFoco (x, z, radio, fuerza) deja todo a media luz salvo una silla.
+  const luz = { uCalle: { value: 0.08 }, uOnda: { value: 3 }, uFoco: { value: new THREE.Vector4(0, 0, 2.1, 0) } };
+  function iluminar(m) {
+    m.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, luz);
+      s.vertexShader = s.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vLocal;')
+        .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvLocal = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+      s.fragmentShader = s.fragmentShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vLocal;\nuniform float uCalle, uOnda;\nuniform vec4 uFoco;')
+        .replace('#include <opaque_fragment>', `{
+          float lejos = smoothstep(uFoco.z * 0.5, uFoco.z * 1.8, distance(vLocal.xz, uFoco.xy));
+          float adentro = mix(0.02, 1.0, smoothstep(uOnda, uOnda + 2.5, vLocal.z)) * (1.0 - uFoco.w * 0.74 * lejos);
+          outgoingLight *= vLocal.z > -0.06 ? uCalle : adentro;
+        }
+        #include <opaque_fragment>`);
+    };
+  }
+
+  // ---------- ajustes sobre el modelo ----------
+  const nodo = (n) => gltf.scene.getObjectByName(n);
+  const vidrio = new THREE.MeshStandardMaterial({ color: 0xbfd2e0, roughness: 0.05, transparent: true, opacity: 0.05, depthWrite: false });
+  const rayas = texturaPoste();
+  const poste = new THREE.MeshStandardMaterial({ map: rayas, emissiveMap: rayas, emissive: 0xffffff, emissiveIntensity: 0.6, roughness: 0.25 });
+  const materiales = new Set();
+  gltf.scene.traverse((o) => {
+    if (!o.isMesh) return;
+    const m = o.material;
+    // emisores de Cycles llegan muy fuertes (hasta 45): con el bloom en tiempo real se ven halos cuadrados
+    if (m.emissiveIntensity > 5) m.emissiveIntensity = 5;
+    if (m.name === 'vidrio') o.material = vidrio;
+    // luz horneada; solo las superficies brillantes suman reflejo del entorno (en las mates ya viene en el horneado)
+    else if (m.name.startsWith('B_')) {
+      m.envMap = entorno; // sin envMap propio three ignora envMapIntensity y todo queda lechoso
+      m.envMapIntensity = m.roughness < 0.5 && !m.name.startsWith('B_exterior') ? 0.5 : 0;
+    } else if (m.name === 'poste') o.material = poste;
+    materiales.add(o.material);
+  });
+  // cada lámpara colgante con su propio material, para subir solo la de la silla elegida
+  const lamparas = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => {
+    const o = nodo(`lampara_disco_${i}`);
+    o.material = o.material.clone();
+    materiales.add(o.material);
+    return o.material;
+  });
+  materiales.forEach(iluminar);
+
+  // ---------- neones, dibujados con la letra de la página ----------
+  for (const n of ['neon_cartel', 'neon_sub', 'neon_fondo']) nodo(n).visible = false;
+  // em: alto de la letra en metros. `tubo`: solo el contorno y su halo, como un neón doblado; si no, letra llena y retroiluminada.
+  function neon(texto, { em, color, borde = color, tubo = false, fuente = '600 1em "Grenze Gotisch"', espacio = 0 }) {
+    const px = Math.min(260, 2600 / texto.length), aire = px * (tubo ? 0.75 : 0.4);
+    const plano = (pintar) => {
+      const c = document.createElement('canvas'), g = c.getContext('2d');
+      const letra = () => { g.font = fuente.replace('1em', `${px}px`); if ('letterSpacing' in g) g.letterSpacing = `${espacio * px}px`; g.lineJoin = 'round'; };
+      letra();
+      const m = g.measureText(texto);
+      c.width = Math.ceil(m.width + aire * 2);
+      c.height = Math.ceil(px * (tubo ? 2.2 : 1.5)); // 1.5: igual que el line-height del cartel de la carga
+      letra(); // cambiar el tamaño del canvas borra el estado
+      const base = (c.height - m.fontBoundingBoxAscent - m.fontBoundingBoxDescent) / 2 + m.fontBoundingBoxAscent;
+      pintar(g, base, (ancho, estilo, x = aire) => { g.lineWidth = px * ancho; g.strokeStyle = estilo; g.strokeText(texto, x, base); });
+      const mapa = new THREE.CanvasTexture(c);
+      mapa.colorSpace = THREE.SRGBColorSpace;
+      mapa.anisotropy = 8;
+      const malla = new THREE.Mesh(new THREE.PlaneGeometry(c.width * em / px, c.height * em / px), new THREE.MeshBasicMaterial({ map: mapa, transparent: true, depthWrite: false, fog: false, blending: tubo ? THREE.AdditiveBlending : THREE.NormalBlending }));
+      malla.userData.ancho = m.width * em / px;
+      return malla;
+    };
+    const malla = plano((g, base, trazo) => {
+      if (tubo) { trazo(0.05, borde); trazo(0.016, 'rgba(255, 255, 255, 0.8)'); } else { trazo(0.035, borde); g.fillStyle = color; g.fillText(texto, aire, base); }
+    });
+    if (tubo) {
+      // El halo va dibujado (el bloom deja blancos los colores saturados) y en su propio plano a plena escala: a media fuerza se le notan los escalones.
+      const halo = plano((g, base, trazo) => {
+        g.shadowColor = borde;
+        g.shadowOffsetX = 9999; // solo la sombra: la letra queda fuera del canvas
+        for (const [difuso, fuerza] of [[0.42, 0.75], [0.16, 0.6]]) { g.shadowBlur = px * difuso; g.globalAlpha = fuerza; trazo(0.09, borde, aire - 9999); }
+      });
+      malla.add(halo);
+      malla.userData.halo = halo.material;
+    }
+    escena.add(malla);
+    return malla;
+  }
+  const brillo = (malla, v) => { malla.material.color.setScalar(v); malla.userData.halo?.color.setScalar(v * 0.42); malla.visible = v > 0.01; };
+  const parpadeo = (t) => (t < 0 ? 0 : t < 0.07 ? 1 : t < 0.15 ? 0.1 : t < 0.22 ? 0.85 : t < 0.3 ? 0.05 : t < 0.34 ? 1 : t < 0.4 ? 0.3 : 1); // arranque de un tubo
+
+  const cartel = neon(window.CARTEL.texto, { em: window.CARTEL.em, color: '#ffe9bd', borde: '#ffb54d' });
+  cartel.position.set(0, window.CARTEL.y, window.CARTEL.z);
+  const bajada = neon('Barbería en Bellavista', { em: 0.2, color: '#d9f0ff', borde: '#6fc0ff', fuente: '600 1em "Archivo"', espacio: 0.04 });
+  bajada.position.set(0, 2.9, 0.2);
+  const fondo = neon('Te esperamos', { em: 0.62, borde: '#8fd0ff', tubo: true });
+  fondo.position.set(-0.4, 2.45, -23.92);
+  // placa de acrílico detrás: tapa el resplandor horneado del letrero que había antes en ese muro
+  const placa = new THREE.MeshStandardMaterial({ color: 0x0c1015, roughness: 0.3, envMap: entorno, envMapIntensity: 0.35 });
+  iluminar(placa);
+  const acrilico = new THREE.Mesh(new THREE.BoxGeometry(fondo.userData.ancho + 0.4, 0.74, 0.02), placa);
+  acrilico.position.set(-0.4, 2.45, -23.95);
+  escena.add(acrilico);
+
+  // «amor, constancia, disciplina» cuelgan del cielo, en los colores del poste
+  const palabras = [
+    { malla: neon('amor', { em: 0.95, borde: '#ff2018', tubo: true }), a: [-1.2, 2.64, -4.6], v: [0.02, 2.86, -4.6], ev: 0.72 },
+    { malla: neon('constancia', { em: 0.95, borde: '#ffe2b0', tubo: true }), a: [0.15, 2.32, -6.3], v: [0.12, 2.66, -6.3], ev: 0.62 },
+    { malla: neon('disciplina', { em: 1.1, borde: '#2f74ff', tubo: true }), a: [1.2, 1.68, -8.4], v: [0.2, 2.24, -8.4], ev: 0.72 },
+  ];
+  const cable = new THREE.MeshBasicMaterial({ color: 0x14171c });
+  for (const p of palabras) {
+    p.cables = [-1, 1].map((l) => {
+      const c = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 1, 5), cable);
+      p.malla.add(c);
+      c.userData.lado = l;
+      return c;
+    });
+  }
+  function colgarPalabras(vertical) {
+    for (const p of palabras) {
+      const [x, y, z] = vertical ? p.v : p.a, k = vertical ? p.ev : 1;
+      p.malla.position.set(x, y, z);
+      p.malla.scale.setScalar(k);
+      for (const c of p.cables) {
+        const largo = (3.28 - y) / k;
+        c.scale.y = largo;
+        c.position.set(c.userData.lado * p.malla.userData.ancho * 0.36, largo / 2, -0.01);
+      }
+    }
+  }
+
+  let cuadros = 0;
+  if (!liviano) {
+    // espejos con reflejo real de la escena
+    const r = Math.min(devicePixelRatio, 1.5) * 0.6;
+    const espejos = [];
+    for (const [nombre, ancho, alto, x, y, z] of [['espejo_izq', 15, 1.5, -3.49, 1.75, -8.5], ['espejo_der', 6.6, 1.4, 3.485, 1.75, -7]]) {
+      const viejo = nodo(nombre);
+      const espejo = new Reflector(new THREE.PlaneGeometry(ancho, alto), { textureWidth: innerWidth * r, textureHeight: innerHeight * r, color: 0x9aa0a6, clipBias: 0.003 });
+      espejo.rotation.y = x < 0 ? Math.PI / 2 : -Math.PI / 2;
+      espejo.position.set(x, y, z);
+      // se turnan, uno por cuadro; dentro de un reflejo, el otro espejo es el del modelo (si no, muestra una imagen torcida)
+      const turno = espejos.push({ espejo, viejo }) - 1;
+      const reflejar = espejo.onBeforeRender;
+      const cambiar = (dentro) => espejos.forEach((x) => { if (x.espejo !== espejo) { x.espejo.visible = !dentro; x.viejo.visible = dentro; } });
+      let listo = false;
+      espejo.onBeforeRender = (...args) => {
+        if (listo && cuadros % 2 !== turno) return;
+        listo = true;
+        cambiar(true);
+        reflejar.apply(espejo, args);
+        cambiar(false);
+      };
+      viejo.parent.add(espejo);
+      viejo.visible = false;
+    }
+  }
+  const puertaIzq = nodo('puerta_izq'), puertaDer = nodo('puerta_der');
+
+  // ---------- movimiento ----------
+  let vivo = true; // hubo algo en movimiento en este cuadro
+  // Sigue una meta con inercia: parte y llega suave (resorte con amortiguación crítica, solución exacta).
+  function resorte(inicial, w) {
+    const x = [...inicial], vel = x.map(() => 0);
+    return {
+      x,
+      seguir(meta, dt) {
+        const e = Math.exp(-w * dt);
+        for (let i = 0; i < x.length; i++) {
+          const d = x[i] - meta[i];
+          if (quieto || (Math.abs(d) < 4e-4 && Math.abs(vel[i]) < 1e-3)) { if (d) vivo = true; x[i] = meta[i]; vel[i] = 0; continue; }
+          const a = (vel[i] + w * d) * dt;
+          x[i] = meta[i] + (d + a) * e;
+          vel[i] = (vel[i] - w * a) * e;
+          vivo = true;
+        }
+        return x;
+      },
+    };
+  }
+
+  // Sillas en el orden de reservas.js (1 a 4 a la izquierda, 5 y 6 a la derecha) con la lámpara que tienen encima.
+  const sillas = [['silla_1', 0], ['silla_2', 1], ['silla_3', 2], ['silla_4', 3], ['silla_5', 5], ['silla_protagonista', 6]].map(([n, lampara]) => {
+    const o = nodo(n), lado = o.position.x < 0 ? 1 : -1; // lado del pasillo desde donde se mira
+    const frente = -lado * Math.PI / 2; // de cara a su espejo
+    return { o, lado, lampara, frente, giro: resorte([frente], 2.6), vueltas: 0 };
+  });
+  const focoSilla = new THREE.SpotLight(0xe6f3ff, 0, 6, 0.5, 0.7, 1.5);
+  escena.add(focoSilla, focoSilla.target);
+
+  let reserva = window.reservaActual || { paso: '', silla: 0 };
+  addEventListener('reserva', ({ detail }) => {
+    if (detail.paso === 'listo' && reserva.paso !== 'listo') (sillas[detail.silla - 1] || sillas[5]).vueltas++; // una vuelta completa al confirmar
+    reserva = detail;
+  });
+
+  // ---------- recorrido de cámara (un punto por sección [data-cam]) ----------
+  const v = (x, y, z) => new THREE.Vector3(x, y, z);
+  const camino = new THREE.CatmullRomCurve3([v(...window.CARTEL.camara), v(0, 1.62, -1.2), v(-1.1, 1.5, -4.3), v(-0.8, 1.7, -8.0), v(-0.5, 1.4, -7.1), v(0.2, 1.9, -13.4)], false, 'centripetal');
+  const mirada = new THREE.CatmullRomCurve3([v(...window.CARTEL.mira), v(0.3, 1.45, -8), v(-2.55, 0.8, -6.0), v(1.35, 1.3, -12.6), v(1.0, 0.95, -9.8), v(0, 1.35, -24)], false, 'centripetal');
+  // En «Servicios», hacia dónde se inclina la cámara con cada servicio (metros desde su punto)
+  const HERRAMIENTAS = { corte: [-0.35, -0.2, -0.45, -0.3, 0.1, 0.15], barba: [-0.35, -0.2, -0.2, -0.3, 0.1, 0.45], 'corte-barba': [0.25, 0.15, 0.35, 0, 0, 0], afeitado: [-0.35, -0.2, 0, -0.3, 0.1, 0.8] };
+  const NADA = [0, 0, 0, 0, 0, 0];
+  const anclas = [...document.querySelectorAll('[data-cam]')];
+  const tablero = document.querySelector('.tablero'), hojaReserva = document.querySelector('.reservar .hoja'), hojaMapa = document.querySelector('.ubicacion .hoja');
+  if (anclas.length !== camino.points.length) console.warn('Secciones [data-cam] y puntos de cámara no coinciden.');
+  let tops = [], hojas = { reserva: 0, mapa: 0 };
+  // la cámara espera en cada parada mientras se lee la sección y viaja recién cuando su final entra en pantalla
+  const medir = () => {
+    tops = anclas.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { llega: r.top + scrollY, sale: r.top + scrollY + Math.max(0, r.height - innerHeight) };
+    });
+    hojas = { tablero: tablero.offsetTop / innerHeight, reserva: hojaReserva.offsetWidth, mapa: hojaMapa.offsetWidth, borde: hojaReserva.getBoundingClientRect().top + scrollY, bordeMapa: hojaMapa.getBoundingClientRect().top + scrollY };
+  };
+  function avance() {
+    const y = scrollY;
+    for (let i = 0; i < tops.length - 1; i++) {
+      if (y <= tops[i].sale) return i;
+      if (y < tops[i + 1].llega) return i + (y - tops[i].sale) / (tops[i + 1].llega - tops[i].sale);
+    }
+    return tops.length - 1;
+  }
+
+  // ---------- render ----------
+  const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: liviano ? 2 : 4 })); // samples: sin esto los bordes salen dentados
+  composer.addPass(new RenderPass(escena, camara));
+  composer.addPass(new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.35, 0.4, 1.0));
+  composer.addPass(new OutputPass());
+
+  let ancho = 0, alto = 0, vertical = false, redibujar = true;
+  function ajustar() {
+    medir();
+    // el tamaño sale del canvas (100lvh): el teclado y la barra de direcciones del celular no obligan a rehacer la escena
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (w === ancho && h === alto) return;
+    ancho = w;
+    alto = h;
+    redibujar = true;
+    renderer.setSize(w, h, false);
+    composer.setSize(w, h);
+    camara.aspect = w / h;
+    vertical = w < h;
+    camara.fov = window.CARTEL.fov(vertical);
+    // en vertical cabe menos a los lados: apunta directo a las herramientas y a la sala de lavado
+    if (vertical) mirada.points[2].set(-3.05, 0.5, -5.4);
+    else mirada.points[2].set(-2.55, 0.8, -6.0);
+    mirada.points[3].x = vertical ? 1.9 : 1.35;
+    colgarPalabras(vertical);
+  }
+  addEventListener('resize', ajustar);
+  new ResizeObserver(medir).observe(document.body);
+  ajustar();
+
+  const raton = [0, 0], ratonSuave = resorte([0, 0], 4);
+  if (!quieto && !liviano) addEventListener('pointermove', (e) => { raton[0] = e.clientX / innerWidth - 0.5; raton[1] = 0.5 - e.clientY / innerHeight; });
+
+  // Dónde se para la cámara para mirar la silla n: al otro lado del pasillo, un poco más cerca de la puerta
+  function poseSilla(n) {
+    const s = sillas[n - 1], { x, z } = s.o.position;
+    return vertical ? [s.lado * 0.8, 1.5, z + 2.5, x, 0.95, z] : [s.lado * 0.8, 1.36, z + 1.7, x, 0.92, z];
+  }
+
+  const pos = new THREE.Vector3(), obj = new THREE.Vector3(), tmp = new THREE.Vector3();
+  const reloj = new THREE.Clock();
+  let f = avance();
+  const enReserva = resorte(poseSilla(reserva.silla || 6), 2.6);
+  const inclina = resorte(NADA, 4);
+  const corre = resorte([0, f < 0.5 ? window.CARTEL.sube : 0], 5);
+  const foco = resorte([sillas[5].o.position.x, sillas[5].o.position.z, 0], 3.4);
+  const encendidas = resorte(sillas.map(() => 0), 5);
+  let t = quieto || f > 0.35 ? 9 : 0; // segundos desde que se abre el local; si se entra más abajo, ya está encendido
+  let tPalabras = -1;
+
+  document.addEventListener('visibilitychange', () => { redibujar = true; });
+
+  let lento = 0.016, ratio = renderer.getPixelRatio(), detenida = 0;
+  function cuadro() {
+    requestAnimationFrame(cuadro);
+    const dt = Math.min(reloj.getDelta(), 0.1);
+    vivo = redibujar;
+    redibujar = false;
+
+    const meta = avance();
+    if (f !== meta) vivo = true;
+    f = quieto || Math.abs(meta - f) < 0.0005 ? meta : f + (meta - f) * (1 - Math.exp(-dt * 4.5));
+    const u = f / (camino.points.length - 1);
+    camino.getPoint(u, pos);
+    mirada.getPoint(u, obj);
+
+    // apertura: el cartel parpadea y prende la fachada; después las luces de adentro, de la puerta al fondo
+    if (t < 4) { t += dt; vivo = true; }
+    const prende = parpadeo(t - 0.15);
+    brillo(cartel, 2.7 * Math.max(0.12, prende));
+    brillo(bajada, 2.4 * parpadeo(t - 0.75));
+    luz.uCalle.value = 0.08 + 0.92 * smoothstep(t, 0.15, 1.3) * (0.35 + 0.65 * prende);
+    luz.uOnda.value = 3 - 33 * smoothstep(t, 0.9, 3.6);
+    brillo(fondo, 1.6 * smoothstep(t, 2.6, 3.2) * (0.12 + 0.88 * (f < 0.6 ? 1 - smoothstep(f, 0.2, 0.6) : smoothstep(f, 1.6, 2.2)))); // baja mientras están las otras tres
+
+    // las tres palabras prenden una tras otra al llegar a la puerta y se apagan al pasar
+    if (f > 0.66 && f < 2) { if (tPalabras < 0) tPalabras = 0; if (tPalabras < 3) { tPalabras += dt; vivo = true; } } else tPalabras = -1;
+    const sale = 1 - smoothstep(f, 1.35, 1.75);
+    palabras.forEach((p, i) => brillo(p.malla, 1.5 * sale * (quieto ? +(tPalabras >= 0) : parpadeo(tPalabras - i * 0.45))));
+
+    // «Servicios»: se inclina hacia las herramientas del que se mira
+    const cerca = clamp(1 - Math.abs(f - 2) / 0.6, 0, 1);
+    const [ix, iy, iz, jx, jy, jz] = inclina.seguir((cerca > 0 && HERRAMIENTAS[reserva.herramienta]) || NADA, dt);
+    pos.add(tmp.set(ix, iy, iz).multiplyScalar(cerca));
+    obj.add(tmp.set(jx, jy, jz).multiplyScalar(cerca));
+
+    // «Reservar»: la cámara va a la silla, la única que queda a plena luz
+    const pR = smoothstep(1 - Math.abs(f - 4), 0.15, 1);
+    const n = reserva.silla || 6;
+    const [cx, cy, cz, ox, oy, oz] = enReserva.seguir(poseSilla(n), dt);
+    pos.lerp(tmp.set(cx, cy, cz), pR);
+    obj.lerp(tmp.set(ox, oy, oz), pR);
+    const s = sillas[n - 1].o.position;
+    const [fx, fz, fw] = foco.seguir([s.x, s.z, reserva.silla ? 1 : 0], dt);
+    luz.uFoco.value.set(fx, fz, 2.1, fw * pR);
+    focoSilla.position.set(fx * 0.55, 3.2, fz + 0.9);
+    focoSilla.target.position.set(fx, 0.6, fz);
+    focoSilla.intensity = 26 * pR;
+    const prendidas = encendidas.seguir(sillas.map((_, i) => (reserva.silla === i + 1 ? 1 : 0)), dt);
+    sillas.forEach((x, i) => {
+      const mira = pR > 0.3 && i === n - 1 && reserva.elegida !== false; // al elegirla se da vuelta hacia ti
+      const [px, , pz] = poseSilla(i + 1);
+      const angulo = mira ? Math.atan2(px - x.o.position.x, pz - x.o.position.z) - x.lado * 0.5 : x.frente;
+      x.o.rotation.set(0, x.giro.seguir([angulo + x.vueltas * 2 * Math.PI], dt)[0], 0);
+      lamparas[x.lampara].emissiveIntensity = 4 + 8 * prendidas[i] * pR;
+    });
+
+    const [rx, ry] = ratonSuave.seguir(raton, dt);
+    obj.x += rx * 0.6;
+    obj.y += ry * 0.3;
+    camara.position.copy(pos);
+    camara.lookAt(obj);
+
+    // las hojas tapan media pantalla: corre el encuadre para que lo que importa quede en la parte libre
+    const pU = smoothstep(f, 4.1, 5);
+    const enPuerta = (1 - smoothstep(f, 0, 0.6)) * window.CARTEL.sube;
+    const libre = (borde) => clamp((borde - scrollY) / alto, 0.2, 0.5);
+    const destino = vertical || hojas.reserva >= ancho * 0.9
+      ? [0, enPuerta + cerca * Math.max(0, 0.4 - hojas.tablero / 2) + pR * (0.46 - libre(hojas.borde) / 2) + pU * (0.46 - libre(hojas.bordeMapa) / 2)]
+      : [(pR * hojas.reserva - pU * hojas.mapa) / 2 / ancho, enPuerta];
+    const [dx, dy] = corre.seguir(destino, dt);
+    camara.setViewOffset(ancho, alto, -dx * ancho, dy * alto, ancho, alto);
+
+    const abierta = 1 - smoothstep(pos.z, 2.2, 6);
+    puertaIzq.rotation.y = abierta * 1.3;
+    puertaDer.rotation.y = -abierta * 1.3;
+    if (!quieto && f < 0.8) { rayas.offset.y = (rayas.offset.y + dt * 0.25) % 1; vivo = true; }
+
+    // con todo detenido no redibuja: menos batería y calor. Los cuadros de gracia son para que se asienten los dos espejos.
+    detenida = vivo ? 0 : detenida + 1;
+    if (detenida > 3) return;
+    cuadros++;
+    // equipos lentos: baja la nitidez de a poco hasta sostener unos 40 cuadros por segundo
+    if (dt < 0.1) lento += (dt - lento) * 0.05; // 0.1 es el tope: pestaña en segundo plano, no equipo lento
+    if (cuadros % 45 === 0 && lento > 0.025 && ratio > 0.75) {
+      ratio = Math.max(0.75, ratio - 0.25);
+      renderer.setPixelRatio(ratio);
+      composer.setPixelRatio(ratio);
+      canvas.dataset.nitidez = ratio;
+    }
+    composer.render();
+  }
+  // Texturas y shaders de a poco: si todo se prepara en el primer cuadro, la página se congela cerca de un segundo.
+  const respiro = () => new Promise((ok) => setTimeout(ok, 4));
+  const texturas = new Set();
+  escena.traverse((o) => { if (o.isMesh) for (const x of Object.values(o.material)) if (x?.isTexture) texturas.add(x); });
+  for (const x of texturas) {
+    renderer.initTexture(x);
+    await respiro();
+  }
+  renderer.setRenderTarget(composer.renderTarget1); // los shaders cambian según dónde se dibuja
+  await renderer.compileAsync(escena, camara);
+  renderer.setRenderTarget(null);
+  await respiro();
+  reloj.getDelta();
+  cuadro();
+  document.documentElement.classList.add('listo');
+  setTimeout(() => carga?.remove(), 500);
+}
+
+// Rayas del poste de barbero, animadas desplazando la textura.
+function texturaPoste() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d');
+  const colores = ['#c8102e', '#f4f1ea', '#1f4fa3', '#f4f1ea'];
+  for (let i = -4; i < 8; i++) {
+    g.fillStyle = colores[((i % 4) + 4) % 4];
+    g.beginPath();
+    g.moveTo(i * 32, 0);
+    g.lineTo(i * 32 + 32, 0);
+    g.lineTo(i * 32 + 32 - 128, 128);
+    g.lineTo(i * 32 - 128, 128);
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(2, 3.5);
+  return t;
+}

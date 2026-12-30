@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Real Barber Shop — Barbería en Bellavista, Santiago</title>
+<meta name="description" content="Barbería en Bellavista, Santiago. Elige tu barbero y reserva tu hora en línea: corte, barba y afeitado clásico.">
+<meta name="theme-color" content="#0f1217">
+<!-- Maqueta con datos de ejemplo: quitar al publicar la versión oficial -->
+<meta name="robots" content="noindex">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='10' y='5' width='12' height='22' fill='%23f6f2e8'/%3E%3Cpath d='M10 13l12-8v5l-12 8z' fill='%23c9302c'/%3E%3Cpath d='M10 23l12-8v5l-12 8z' fill='%232a57a5'/%3E%3Cpath d='M8 2h16v4H8zM8 26h16v4H8z' fill='%23d3a955'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@75..100,400..700&family=Grenze+Gotisch:wght@400..700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="estilo.css?v=8">
+<script>document.documentElement.classList.add('js');</script>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="escena" aria-hidden="true"></canvas>
+<div class="velo" aria-hidden="true"></div>
+<!-- cartel apagado que se va encendiendo mientras carga el 3D, en el mismo lugar que el cartel de la fachada -->
+<div id="carga" class="carga" aria-hidden="true"><span class="tubo" data-texto="Real Barber Shop">Real Barber Shop</span></div>
+
+<header class="barra">
+  <a class="marca" href="#inicio">Real Barber Shop</a>
+  <nav aria-label="Secciones">
+    <a href="#servicios">Servicios</a>
+    <a href="#ubicacion">Ubicación</a>
+    <a id="cta" class="boton" href="#reservar">Reservar</a>
+  </nav>
+</header>
+
+<main>
+  <section id="inicio" class="hero" data-cam>
+    <div class="vereda">
+      <h1><span class="oculto">Real Barber Shop, barbería en Bellavista, Santiago.</span>
+        <span class="corte">Pasa.</span> <span class="corte">Tu silla</span> <span class="corte">te espera.</span></h1>
+      <div class="acciones">
+        <a class="boton" href="#reservar">Reservar hora</a>
+        <button id="proxima" class="enlace" type="button" hidden></button>
+        <a class="desliza" href="#lema">Desliza para entrar</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- con el 3D encendido estas palabras son letreros de neón dentro del local -->
+  <section id="lema" class="lema" data-cam>
+    <blockquote>
+      <p>Trabajamos con amor, constancia y disciplina.</p>
+      <cite>@realbarbershop.bellavista</cite>
+    </blockquote>
+  </section>
+
+  <section id="servicios" class="servicios" data-cam>
+    <div class="fijo">
+      <div class="tablero">
+        <h2><span class="corte">Servicios</span></h2>
+        <ul id="lista-servicios" class="menu"></ul>
+        <p class="pie-menu">Toca uno y sigue con tu hora.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="lavado" class="lavado" data-cam>
+    <div class="fijo">
+      <div class="texto">
+        <h2><span class="corte">El lavado,</span> <span class="corte">en su propia sala.</span></h2>
+        <p>Sillones reclinables, separados del salón. Va incluido en el corte.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="reservar" class="reservar" data-cam>
+    <form id="reserva" class="hoja" novalidate aria-labelledby="titulo-reserva">
+      <h2 id="titulo-reserva">Reserva tu hora</h2>
+
+      <div class="riel">
+        <div class="poste" aria-hidden="true"><i></i><i class="luz"></i></div>
+        <ol id="pasos" aria-label="Pasos de la reserva"></ol>
+      </div>
+
+      <div class="lienzo">
+        <div class="paso" data-paso="servicio" role="group" aria-labelledby="t-servicio">
+          <h3 id="t-servicio" tabindex="-1">¿Qué te hacemos?</h3>
+          <div id="op-servicios" class="filas"></div>
+        </div>
+
+        <div class="paso" data-paso="barbero" role="group" aria-labelledby="t-barbero" hidden>
+          <h3 id="t-barbero" tabindex="-1">¿Con quién?</h3>
+          <div id="op-barberos" class="filas"></div>
+        </div>
+
+        <div class="paso" data-paso="hora" role="group" aria-labelledby="t-hora" hidden>
+          <h3 id="t-hora" tabindex="-1">¿Cuándo vienes?</h3>
+          <p id="aviso-hora" class="aviso-hora" role="status"></p>
+          <div class="cal-cabeza" aria-hidden="true"><span>lu</span><span>ma</span><span>mi</span><span>ju</span><span>vi</span><span>sá</span><span>do</span></div>
+          <div id="op-dias" class="calendario" role="radiogroup" aria-label="Día"></div>
+          <div id="op-horas" class="azulejos" role="radiogroup" aria-label="Hora"></div>
+        </div>
+
+        <div class="paso" data-paso="datos" role="group" aria-labelledby="t-datos" hidden>
+          <h3 id="t-datos" tabindex="-1">¿A nombre de quién?</h3>
+          <div class="campo">
+            <label for="nombre">Nombre</label>
+            <input id="nombre" name="nombre" autocomplete="name" maxlength="60" aria-describedby="e-nombre" required>
+            <p id="e-nombre" class="error"></p>
+          </div>
+          <div class="campo">
+            <label for="telefono">Celular</label>
+            <div class="con-prefijo"><span aria-hidden="true">+56</span><input id="telefono" name="telefono" type="tel" inputmode="tel" autocomplete="tel" placeholder="9 1234 5678" aria-describedby="e-telefono" required></div>
+            <p id="e-telefono" class="error"></p>
+          </div>
+          <p class="nota">Se abre WhatsApp con tu reserva escrita. El local te confirma por ahí.</p>
+        </div>
+
+        <div class="paso" data-paso="listo" role="group" aria-labelledby="t-listo" hidden>
+          <h3 id="t-listo" tabindex="-1"></h3>
+          <div class="ranura"><div id="boleto" class="boleto"></div></div>
+          <p id="nota-listo" class="nota"></p>
+          <div class="acciones">
+            <a id="abrir-whatsapp" class="boton" target="_blank" rel="noopener">Abrir WhatsApp</a>
+            <button id="al-calendario" class="boton fantasma" type="button">Agregar al calendario</button>
+          </div>
+          <div class="acciones menores">
+            <button id="cambiar" class="enlace" type="button">Cambiar la hora</button>
+            <button id="anular" class="enlace" type="button">Anular</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="cierre" class="cierre">
+        <p id="total" class="total" aria-live="polite"></p>
+        <button id="continuar" class="boton" type="submit">Continuar</button>
+      </div>
+      <p id="voz" class="oculto" role="status"></p>
+    </form>
+  </section>
+
+  <section id="ubicacion" class="ubicacion" data-cam>
+    <div class="hoja">
+      <h2><span class="corte">Estamos</span> <span class="corte">en Bellavista</span></h2>
+      <p id="estado" class="estado"></p>
+      <div class="mapa"><iframe id="mapa" title="Mapa de Real Barber Shop" loading="lazy" referrerpolicy="no-referrer-when-downgrade"></iframe></div>
+      <dl>
+        <div><dt>Dirección</dt><dd id="direccion"></dd></div>
+        <div><dt>Horario</dt><dd id="horario"></dd></div>
+      </dl>
+      <div class="acciones">
+        <a id="como-llegar" class="boton" target="_blank" rel="noopener">Cómo llegar</a>
+        <a id="instagram" class="boton fantasma" target="_blank" rel="noopener">Instagram</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Real Barber Shop, Bellavista, Santiago</span>
+  <span>Maqueta: barberos, precios y agenda de ejemplo</span>
+  <span>Sitio por Impulse Studio</span>
+</footer>
+
+<script src="reservas.js?v=4"></script>
+<script src="app.js?v=5"></script>
+<script type="module" src="escena.js?v=14"></script>
+</body>
+</html>
